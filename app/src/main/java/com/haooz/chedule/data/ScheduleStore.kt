@@ -1,6 +1,7 @@
 package com.haooz.chedule.data
 
 import android.content.Context
+import com.haooz.chedule.notify.ClassNotifier
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
@@ -68,6 +69,8 @@ object ScheduleStore {
             )
         }
         _state.value = StoreSnapshot(payload = payload, meta = meta)
+        // 课表变了：按新课表重排下一条课前提醒（开关没开时 sync 只做清理）
+        appContext?.let { runCatching { ClassNotifier.sync(it) } }
         return true
     }
 
@@ -82,6 +85,7 @@ object ScheduleStore {
         runCatching { fileOf(FILE_PAYLOAD)?.delete() }
         runCatching { fileOf(FILE_META)?.delete() }
         _state.value = StoreSnapshot()
+        appContext?.let { runCatching { ClassNotifier.sync(it) } }
     }
 
     private fun updateMeta(block: (SyncMeta) -> SyncMeta): SyncMeta {
@@ -123,4 +127,3 @@ object ScheduleStore {
         runCatching { fileOf(name)?.writeText(text, Charsets.UTF_8) }
     }
 }
-

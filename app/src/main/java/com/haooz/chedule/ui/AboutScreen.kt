@@ -1,5 +1,13 @@
 package com.haooz.chedule.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,19 +26,27 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -41,8 +57,10 @@ import androidx.wear.compose.foundation.lazy.ScalingLazyColumnDefaults
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.compose.foundation.rotary.RotaryScrollableDefaults
 import androidx.wear.compose.material3.TimeText
+import androidx.core.content.ContextCompat
 import com.haooz.chedule.R
 import com.haooz.chedule.data.SyncMeta
+import com.haooz.chedule.notify.ClassNotifier
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -64,6 +82,8 @@ fun AboutScreen(
     versionName: String,
     onBack: () -> Unit,
     onOpenUpdateDetail: () -> Unit = {},
+    onOpenReminderTime: () -> Unit = {},
+    onOpenImportJson: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -78,6 +98,45 @@ fun AboutScreen(
         initialCenterItemIndex = 0,
         initialCenterItemScrollOffset = initialOffsetPx,
     )
+
+    val context = LocalContext.current
+    // 「主动通知」：课前提醒开关 + 提醒提前量，持久化在 ClassNotifier 的 SharedPreferences 里
+    var notifyEnabled by remember { mutableStateOf(ClassNotifier.isEnabled(context)) }
+    var notifyHint by remember { mutableStateOf<String?>(null) }
+
+    // Android 13+ 发通知需要运行时权限：打开开关时申请，拒绝就把开关退回关闭
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            ClassNotifier.setEnabled(context, true)
+            notifyEnabled = true
+            notifyHint = null
+        } else {
+            ClassNotifier.setEnabled(context, false)
+            notifyEnabled = false
+            notifyHint = "未授予通知权限，主动通知已关闭"
+        }
+    }
+
+    fun onNotifyToggle(want: Boolean) {
+        notifyHint = null
+        if (!want) {
+            ClassNotifier.setEnabled(context, false)
+            notifyEnabled = false
+            return
+        }
+        ClassNotifier.setEnabled(context, true)
+        notifyEnabled = true
+        val needsRuntimePermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        if (needsRuntimePermission) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else if (!ClassNotifier.canPostNotifications(context)) {
+            notifyHint = "系统通知未开启，请在系统设置中允许"
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         ScalingLazyColumn(
@@ -115,6 +174,28 @@ fun AboutScreen(
 
             item { SectionHeader("版本更新") }
             item { UpdateCard(versionName, onOpenUpdateDetail) }
+
+            // 「主动通知」放在版本更新卡片下面；「设置提醒时间」进入独立页面
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    NotifyCard(
+                        enabled = notifyEnabled,
+                        onToggle = { onNotifyToggle(it) },
+                        onTimeSettingClick = onOpenReminderTime,
+                    )
+                    notifyHint?.let { hint ->
+                        Label(
+                            hint,
+                            TextStyle(fontSize = 9.sp, color = Tokens.TextSecondary),
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                        )
+                    }
+                }
+            }
+
+            // 手动导入课表 JSON（不走蓝牙也能换课表）
+            item { ImportCard(onClick = onOpenImportJson) }
 
             item { SectionHeader("如何使用") }
             item {
@@ -347,6 +428,102 @@ private fun StatusCard(lastSyncAt: Long, error: String) {
     }
 }
 
+/**
+ * 「主动通知」设置卡（画板「按钮打开样式」）：
+ * 一行开关（主动通知）+ 一行可点的「设置提醒时间」。深灰圆角卡 + 右侧蓝色胶囊开关。
+ */
+@Composable
+internal fun NotifyCard(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+    onTimeSettingClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Tokens.Surface),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .toggleable(value = enabled, role = Role.Switch, onValueChange = onToggle)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Label(
+                "主动通知",
+                TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Color.White),
+            )
+            Spacer(Modifier.weight(1f))
+            NotifySwitch(checked = enabled)
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .clickable(onClick = onTimeSettingClick)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Label(
+                "设置提醒时间",
+                TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Color.White),
+            )
+        }
+    }
+}
+
+/** 设计稿里的胶囊开关：56×28dp，开启 #3773FF，白色圆点 22dp、四周留 3dp */
+@Composable
+private fun NotifySwitch(checked: Boolean) {
+    val fraction by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "notifySwitch",
+    )
+    Canvas(modifier = Modifier.size(width = 56.dp, height = 28.dp)) {
+        val radius = size.height / 2f
+        drawRoundRect(
+            color = lerp(Color(0xFF48484A), Color(0xFF3773FF), fraction),
+            cornerRadius = CornerRadius(radius, radius),
+        )
+        val thumbRadius = 22.dp.toPx() / 2f
+        val inset = 3.dp.toPx()
+        val startX = inset + thumbRadius
+        val endX = size.width - inset - thumbRadius
+        drawCircle(
+            color = Color.White,
+            radius = thumbRadius,
+            center = Offset(startX + (endX - startX) * fraction, size.height / 2f),
+        )
+    }
+}
+
+/** 「手动导入课表」入口卡：点整张卡进入导入页 */
+@Composable
+private fun ImportCard(onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Tokens.Surface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Label(
+            "手动导入课表",
+            TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Color.White),
+        )
+        Spacer(Modifier.height(2.dp))
+        Label(
+            "从手表本地选择 JSON 文件，或粘贴 JSON 文本",
+            TextStyle(fontSize = 10.sp, color = Tokens.TextSecondary),
+        )
+    }
+}
+
 private val syncFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
 private fun syncTimeText(lastSyncAt: Long): String {
@@ -362,7 +539,10 @@ private fun syncTimeText(lastSyncAt: Long): String {
 /**
  * 在线更新卡片（画板29）：黑→蓝渐变 + 当前版本 + 检查更新 + 箭头徽标。
  * 检查/下载逻辑在 [UpdateSession]；「版本更新」详情页是独立页面
- * （[UpdateDetailScreen]，由 MainActivity 挂载），点徽标进入。
+ * （[UpdateDetailScreen]，由 MainActivity 挂载）。
+ *
+ * 整张卡片都可点击进入更新页；只有左下角「检查更新」按钮只触发检查
+ * （按钮是独立的可点击子项，会自己消费点击，不会冒泡到整卡）。
  */
 @Composable
 private fun UpdateCard(currentVersionName: String, onOpenDetail: () -> Unit) {
@@ -374,11 +554,28 @@ private fun UpdateCard(currentVersionName: String, onOpenDetail: () -> Unit) {
         if (ui is UpdateUi.HasUpdate) onOpenDetail()
     }
 
+    UpdateCardContent(
+        currentVersionName = currentVersionName,
+        ui = ui,
+        onOpenDetail = onOpenDetail,
+        onCheck = { UpdateSession.check(context) },
+    )
+}
+
+/** [UpdateCard] 的无状态内容：便于离屏测试「整卡进详情、按钮只检查」的点击行为 */
+@Composable
+internal fun UpdateCardContent(
+    currentVersionName: String,
+    ui: UpdateUi,
+    onOpenDetail: () -> Unit,
+    onCheck: () -> Unit,
+) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .background(Brush.verticalGradient(0f to UpdateCardTop, 1f to UpdateCardBottom)),
+            .background(Brush.verticalGradient(0f to UpdateCardTop, 1f to UpdateCardBottom))
+            .clickable(onClickLabel = "查看更新日志", onClick = onOpenDetail),
     ) {
         Row(
             modifier = Modifier
@@ -429,15 +626,13 @@ private fun UpdateCard(currentVersionName: String, onOpenDetail: () -> Unit) {
                     else -> {}
                 }
                 Spacer(Modifier.height(6.dp))
-                UpdatePill("检查更新", onClick = { UpdateSession.check(context) })
+                UpdatePill("检查更新", onClick = onCheck)
             }
-            // 右上箭头徽标（画板 30）：随时可点进更新日志页（详情页会自动检测一次更新）
+            // 右上箭头徽标（画板 30）：纯装饰，点击由整张卡片统一接管
             Image(
                 painter = painterResource(R.drawable.ic_update_badge),
-                contentDescription = "查看更新日志",
-                modifier = Modifier
-                    .size(46.dp)
-                    .clickable { onOpenDetail() },
+                contentDescription = null,
+                modifier = Modifier.size(46.dp),
             )
         }
     }

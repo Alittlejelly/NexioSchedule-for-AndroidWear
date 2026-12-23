@@ -19,8 +19,8 @@ android {
         minSdk = 30
         // 与已验证可在小米手表 5 上安装的工程保持一致：targetSdk 不用 37
         targetSdk = 36
-        versionCode = 103
-        versionName = "1.0.3 Wear"
+        versionCode = 104
+        versionName = "1.0.4 Wear"
 
         // 只保留手表实际使用的 ABI（与已验证可推送的工程一致）：
         // 去掉 x86/x86_64 可减小体积、缩短蓝牙推送耗时，也避免原生库匹配出岔子
@@ -41,36 +41,34 @@ android {
             enableV1Signing = true
             enableV2Signing = true
         }
-        create("release") {
-            // 用独立 release 证书签，而不是众所周知的 debug key：
-            // 部分厂商安装校验会拉黑 CN=Android Debug 的调试证书。
-            // 凭据放 local.properties（不入库），缺失时退回 debug keystore 以便本地能构建。
+        if (gradle.startParameter.taskNames.any { "release" in it.lowercase() }) {
+            // 发布必须使用与之前正式版相同的证书，不能静默回退到 debug 签出看似成功的 release 包。
+            // 正式密钥和 local.properties 只保留在本机，不入库。
             val props = Properties().apply {
                 val f = rootProject.file("local.properties")
                 if (f.exists()) f.inputStream().use { load(it) }
             }
-            val storePath = props.getProperty("nexio.store.file")
-            // 路径可能相对仓库根（app/nexio-watch.jks）也可能相对 app 模块，
-            // 两处都试：之前只用 file()（相对 app/）解析 "app/nexio-watch.jks"
-            // 变成 app/app/nexio-watch.jks 找不到文件，静默退回 debug 证书
-            val store = storePath?.let {
-                sequenceOf(rootProject.file(it), file(it)).firstOrNull { f -> f.exists() }
+            val storePath = props.getProperty("nexio.store.file")?.trim()
+            val store = storePath?.takeIf { it.isNotEmpty() }?.let {
+                sequenceOf(rootProject.file(it), file(it)).firstOrNull { f -> f.exists() && f.isFile }
             }
-            if (store != null) {
+            val storePassword = props.getProperty("nexio.store.password")
+            val keyPassword = props.getProperty("nexio.key.password")
+            val alias = props.getProperty("nexio.key.alias")?.trim()
+            if (store == null || storePassword.isNullOrEmpty() || keyPassword.isNullOrEmpty() || alias.isNullOrEmpty()) {
+                error("Release signing is missing or incomplete in local.properties; configure the existing release keystore instead of a debug key.")
+            }
+            create("release") {
                 storeFile = store
-                storePassword = props.getProperty("nexio.store.password", "")
-                keyAlias = props.getProperty("nexio.key.alias", "nexio")
-                keyPassword = props.getProperty("nexio.key.password", "")
-            } else {
-                val home = System.getProperty("user.home")
-                storeFile = file("$home/.android/debug.keystore")
-                storePassword = "android"
-                keyAlias = "androiddebugkey"
-                keyPassword = "android"
+                this.storePassword = storePassword
+                this.keyAlias = alias
+                this.keyPassword = keyPassword
+                // 线上 1.0.3 使用 v1 + v2，不附加 v3/v4。
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = false
+                enableV4Signing = false
             }
-            // 与 debug 一致：部分手表定制系统的安装器只认 v1(JAR) 签名，纯 v2 会被判「包无效」
-            enableV1Signing = true
-            enableV2Signing = true
         }
     }
 
@@ -84,7 +82,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
@@ -108,6 +106,11 @@ android {
         unitTests {
             // Robolectric 需要读取 res / manifest，才能真实渲染界面
             isIncludeAndroidResources = true
+            all {
+                // Robolectric 的 CurvedText（TimeText）在 JDK 25 下要反射 DirectByteBuffer.address，
+                // 默认模块封装会拒绝；显式开放 java.nio 给测试 JVM
+                it.jvmArgs("--add-opens=java.base/java.nio=ALL-UNNAMED")
+            }
         }
     }
 }
@@ -138,5 +141,7 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.compose.ui.test.junit4)
-    testImplementation(libs.androidx.compose.ui.test.manifest)
+    // ui-test-manifest 只提供 ComponentActivity 的清单声明，必须合进 debug 清单
+    // Robolectric 才能启动 createAndroidComposeRule 的宿主 Activity（testImplementation 不会合并清单）
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }

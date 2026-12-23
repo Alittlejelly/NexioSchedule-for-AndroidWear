@@ -49,7 +49,7 @@ GATT 服务 + 广播  ←── 扫描发现 ─────  设置 → 课表�
    sdk.dir=/path/to/Android/Sdk
    ```
 
-   可选：配置自己的 release 签名（不配置会退回 debug keystore，仅供本地调试）
+   发布构建需要在本地配置 release 签名，缺少配置时构建会报错，不会回退成 debug 证书；普通 debug 构建不受影响。
 
    ```properties
    nexio.store.file=app/your.jks
@@ -66,7 +66,7 @@ GATT 服务 + 广播  ←── 扫描发现 ─────  设置 → 课表�
 
    产物：`app/build/outputs/apk/release/app-release.apk`
 
-> `local.properties`、`*.jks`、`*.keystore`、`dist/`、`*.apk` 已在 `.gitignore` 中排除，不会入库。
+> `local.properties`、`*.jks`、`*.keystore`、`*.p12` 等本机签名配置已在 `.gitignore` 中排除。发布目录 `apk/` 只保留最新正式签名 APK，以便应用内更新。
 
 ## 工程结构
 

@@ -20,6 +20,11 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 在线更新：从 GitHub / Gitee 拉取 update.json 与 APK -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 主动通知（课前提醒）：系统通知 + 开机后重排闹钟 + 精确到分钟的闹钟 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
 
     <application
         android:name=".CrashApplication"
@@ -57,6 +62,23 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 课前提醒：闹钟到点 → 发通知并排下一条 -->
+        <receiver
+            android:name=".notify.ClassReminderReceiver"
+            android:exported="false" />
+
+        <!-- 开机 / 改时间 / 改时区 / 应用升级后重排下一条课前提醒 -->
+        <receiver
+            android:name=".notify.ReminderRescheduleReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>
